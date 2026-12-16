@@ -454,11 +454,30 @@ server <- function(input, output, session) {
   nav_target <- reactiveVal(NULL)     # 侧边栏目标 tab
   jump_request <- reactiveVal(NULL)   # 清单筛选 / 打开详情请求
 
+  # 当前登录用户上下文（可见性过滤：私人清单项目仅本人可见）
+  user_ctx <- reactiveVal(list(user_id = NULL, role = NULL, logged_in = FALSE))
+  # 调试模式下用哪个账号看清单（默认 PI = 2；改成 1 可模拟"别人登录"）
+  debug_user_id <- suppressWarnings(as.integer(Sys.getenv("PROJECTHUB_DEBUG_USER", "2")))
+
+  observe({
+    ud <- user_state$user_data
+    if (DEBUG_MODE) {
+      # 调试模式按指定账号看（可看到全部清单）
+      user_ctx(list(user_id = if (is.na(debug_user_id)) 2L else debug_user_id,
+                    role = "admin", logged_in = TRUE))
+    } else if (!is.null(ud) && !is.null(ud$user_id)) {
+      user_ctx(list(user_id = as.integer(ud$user_id), role = ud$role, logged_in = TRUE))
+    } else {
+      user_ctx(list(user_id = NULL, role = NULL, logged_in = FALSE))
+    }
+  })
+
   # 仪表板模块
-  dashboard_server("dashboard_module", db_pool = db_pool)
+  dashboard_server("dashboard_module", db_pool = db_pool, user_ctx = user_ctx)
 
   # 项目管理模块
-  project_module_server("project_module", db_pool = db_pool, jump_request = jump_request)
+  project_module_server("project_module", db_pool = db_pool,
+                        jump_request = jump_request, user_ctx = user_ctx)
 
   # 仪表板点击 -> 跳转项目管理
   last_jump <- reactiveVal(NULL)

@@ -162,6 +162,12 @@ USER_ROLES <- c(
   "查看者" = "viewer"
 )
 
+# 项目可见范围（公共清单 / 私人清单）
+PROJECT_VISIBILITY <- c(
+  "公共清单" = "team_public",
+  "私人清单" = "private"
+)
+
 # 日期格式
 DATE_FORMAT <- "%Y-%m-%d"
 

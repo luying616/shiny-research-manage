@@ -188,10 +188,41 @@ dashboard_ui <- function(id) {
 }
 
 # ==================== 仪表板模块 Server ====================
-dashboard_server <- function(id, db_pool = NULL) {
+dashboard_server <- function(id, db_pool = NULL, user_ctx = NULL) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
     
+    # 当前登录用户（私人清单项目仅本人可见；未登录/调试模式不过滤）
+    current_user_id <- function() {
+      if (is.null(user_ctx)) {
+        return(NULL)
+      }
+      ctx <- user_ctx()
+      if (is.null(ctx) || !isTRUE(ctx$logged_in) || is.null(ctx$user_id)) {
+        return(NULL)
+      }
+      as.integer(ctx$user_id)
+    }
+    
+    # 可见性条件与参数
+    vis_clause <- function() {
+      uid <- current_user_id()
+      if (is.null(uid) || is.na(uid)) {
+        return(list(sql = "", params = list()))
+      }
+      list(sql = " AND (p.visibility_level <> 'private' OR p.created_by = $1)",
+           params = list(uid))
+    }
+    
+    # 执行查询（有参数才传 params）
+    q_run <- function(query, params = list()) {
+      if (length(params) > 0) {
+        dbGetQuery(db_pool, query, params = params)
+      } else {
+        dbGetQuery(db_pool, query)
+      }
+    }
+
     # 响应式数据加载
     dashboard_data <- reactiveVal(NULL)
     
@@ -204,6 +235,8 @@ dashboard_server <- function(id, db_pool = NULL) {
       }
       
       tryCatch({
+        vis <- vis_clause()
+        
         # 获取项目统计
         stats_query <- "
           SELECT 
@@ -215,9 +248,10 @@ dashboard_server <- function(id, db_pool = NULL) {
           FROM projects.projects p
           LEFT JOIN projects.project_statuses ps ON p.status_id = ps.status_id
           WHERE p.is_active = TRUE
+          __VIS__
         "
-        
-        stats <- dbGetQuery(db_pool, stats_query)
+        stats_query <- gsub("__VIS__", vis$sql, stats_query)
+        stats <- q_run(stats_query, vis$params)
         
         # 获取项目类型分布
         type_query <- "
@@ -227,11 +261,12 @@ dashboard_server <- function(id, db_pool = NULL) {
           FROM projects.projects p
           LEFT JOIN projects.project_types pt ON p.project_type_id = pt.type_id
           WHERE p.is_active = TRUE
+          __VIS__
           GROUP BY pt.type_name
           ORDER BY count DESC
         "
-        
-        type_dist <- dbGetQuery(db_pool, type_query)
+        type_query <- gsub("__VIS__", vis$sql, type_query)
+        type_dist <- q_run(type_query, vis$params)
         
         # 确保count是数值类型
         if (!is.null(type_dist) && nrow(type_dist) > 0) {
@@ -246,11 +281,12 @@ dashboard_server <- function(id, db_pool = NULL) {
           FROM projects.projects p
           LEFT JOIN projects.project_statuses ps ON p.status_id = ps.status_id
           WHERE p.is_active = TRUE
+          __VIS__
           GROUP BY ps.status_name
           ORDER BY count DESC
         "
-        
-        status_dist <- dbGetQuery(db_pool, status_query)
+        status_query <- gsub("__VIS__", vis$sql, status_query)
+        status_dist <- q_run(status_query, vis$params)
         
         # 确保count是数值类型
         if (!is.null(status_dist) && nrow(status_dist) > 0) {
@@ -272,11 +308,12 @@ dashboard_server <- function(id, db_pool = NULL) {
           LEFT JOIN projects.project_types pt ON p.project_type_id = pt.type_id
           LEFT JOIN projects.project_statuses ps ON p.status_id = ps.status_id
           WHERE p.is_active = TRUE
+          __VIS__
           ORDER BY p.created_at DESC
           LIMIT 10
         "
-        
-        recent_projects <- dbGetQuery(db_pool, recent_query)
+        recent_query <- gsub("__VIS__", vis$sql, recent_query)
+        recent_projects <- q_run(recent_query, vis$params)
         
         # 确保budget是数值类型
         if (!is.null(recent_projects) && nrow(recent_projects) > 0) {
@@ -296,8 +333,9 @@ dashboard_server <- function(id, db_pool = NULL) {
       })
     }
     
-    # 初始加载
+    # 初始加载 / 登录状态变化时重新加载（可见性随用户而变）
     observe({
+      current_user_id()
       dashboard_data(load_dashboard_data())
     })
     

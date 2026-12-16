@@ -122,6 +122,15 @@ project_module_ui <- function(id) {
             fluidRow(
               column(
                 width = 3,
+                selectInput(
+                  inputId = ns("filter_visibility"),
+                  label = "可见范围",
+                  choices = c("全部" = "", PROJECT_VISIBILITY),
+                  selected = ""
+                )
+              ),
+              column(
+                width = 3,
                 dateInput(
                   inputId = ns("filter_start_date_from"),
                   label = "开始日期（从）",
@@ -217,9 +226,22 @@ project_module_ui <- function(id) {
 
 # ==================== 项目管理模块 Server ====================
 # ==================== 项目管理模块 Server ====================
-project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
+project_module_server <- function(id, db_pool = NULL, jump_request = NULL, user_ctx = NULL) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
+    
+    # ==================== 当前登录用户（可见性过滤用）====================
+    # 私人清单里的项目只有本人（created_by）看得到；未登录/调试模式不过滤
+    current_user_id <- function() {
+      if (is.null(user_ctx)) {
+        return(NULL)
+      }
+      ctx <- user_ctx()
+      if (is.null(ctx) || !isTRUE(ctx$logged_in) || is.null(ctx$user_id)) {
+        return(NULL)
+      }
+      as.integer(ctx$user_id)
+    }
     
     # 项目数据
     projects_data <- reactiveVal(NULL)
@@ -250,6 +272,7 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
             p.end_date,
             ps.status_name as status,
             p.description,
+            p.visibility_level,
             p.created_at,
             p.updated_at,
             u.username as created_by
@@ -324,9 +347,23 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
             params[[param_index]] <- filters$end_date_to
             param_index <- param_index + 1
           }
+          # 可见性筛选
+          if (!is.null(filters$visibility) && filters$visibility != "") {
+            conditions <- c(conditions, sprintf("p.visibility_level = $%d", param_index))
+            params[[param_index]] <- filters$visibility
+            param_index <- param_index + 1
+          }
+        }
+
+        # 可见性过滤：私人清单项目仅本人可见（未登录/调试模式不过滤）
+        uid <- current_user_id()
+        if (!is.null(uid) && !is.na(uid)) {
+          conditions <- c(conditions, sprintf(
+            "(p.visibility_level <> 'private' OR p.created_by = $%d)", param_index))
+          params[[param_index]] <- uid
+          param_index <- param_index + 1
         }
         
-        # 添加WHERE条件
         if (length(conditions) > 0) {
           query <- paste(query, "AND", paste(conditions, collapse = " AND "))
         }
@@ -410,7 +447,16 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
           WHERE p.project_id = $1 AND p.is_active = TRUE
         "
         
-        result <- dbGetQuery(db_pool, query, params = list(project_id))
+        # 可见性：私人清单项目仅本人可见
+        uid <- current_user_id()
+        params <- list(project_id)
+        if (!is.null(uid) && !is.na(uid)) {
+          query <- paste(query, sprintf(
+            "AND (p.visibility_level <> 'private' OR p.created_by = $%d)", length(params) + 1))
+          params <- c(params, list(uid))
+        }
+        
+        result <- dbGetQuery(db_pool, query, params = params)
         
         if (nrow(result) == 0) {
           log_warn(sprintf("未找到项目ID为 %d 的活动项目", project_id))
@@ -426,8 +472,9 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
       })
     }
     
-    # 初始加载
+    # 初始加载 / 登录状态变化时重新加载（可见性随用户而变）
     observe({
+      current_user_id()
       data <- load_projects()
       projects_data(data)
     })
@@ -439,6 +486,7 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
         status = input$filter_status,
         priority = input$filter_priority,
         keyword = input$filter_keyword,
+        visibility = input$filter_visibility,
         start_date_from = input$filter_start_date_from,
         start_date_to = input$filter_start_date_to,
         end_date_from = input$filter_end_date_from,
@@ -461,6 +509,7 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
       updateSelectInput(session, "filter_type", selected = "")
       updateSelectInput(session, "filter_status", selected = "")
       updateSelectInput(session, "filter_priority", selected = "")
+      updateSelectInput(session, "filter_visibility", selected = "")
       updateTextInput(session, "filter_keyword", value = "")
       updateDateInput(session, "filter_start_date_from", value = NA)
       updateDateInput(session, "filter_start_date_to", value = NA)
@@ -531,6 +580,7 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
         updateSelectInput(session, "filter_type", selected = f_type)
         updateSelectInput(session, "filter_status", selected = f_status)
         updateSelectInput(session, "filter_priority", selected = f_priority)
+        updateSelectInput(session, "filter_visibility", selected = "")
         updateTextInput(session, "filter_keyword", value = f_keyword)
         updateDateInput(session, "filter_start_date_from", value = NA)
         updateDateInput(session, "filter_start_date_to", value = NA)
@@ -601,6 +651,11 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
       )
       
       # 准备项目数据
+      uid_create <- current_user_id()
+      visibility <- input$new_visibility
+      if (is.null(visibility) || visibility == "") {
+        visibility <- "team_public"
+      }
       new_project <- list(
         name = trimws(input$new_project_name),
         code = project_code,
@@ -610,7 +665,8 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
         end_date = input$new_end_date,
         budget = input$new_budget,
         status = status_code,
-        description = trimws(input$new_description)
+        description = trimws(input$new_description),
+        visibility = visibility
       )
       
       # 验证结束日期是否晚于开始日期
@@ -660,8 +716,8 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
         dbExecute(db_pool, "
           INSERT INTO projects.projects 
           (project_name, project_code, project_type_id, priority_level, 
-           start_date, end_date, budget, status_id, description, created_by)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           start_date, end_date, budget, status_id, description, created_by, visibility_level)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         ", params = list(
           new_project$name,
           new_project$code,
@@ -672,7 +728,9 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
           new_project$budget,
           status_id,
           new_project$description,
-          1  # 假设当前用户是admin，实际应用中应该从session获取
+          # 创建人 = 当前登录用户（调试模式回退到 PI 账号）
+          if (!is.null(uid_create)) uid_create else 1,
+          new_project$visibility
         ))
         
         showNotification("项目创建成功！", type = "message")
@@ -754,6 +812,10 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
       status_code <- PROJECT_STATUSES[[input$edit_status]]
       
       # 准备更新数据
+      visibility <- input$edit_visibility
+      if (is.null(visibility) || visibility == "") {
+        visibility <- "team_public"
+      }
       updated_project <- list(
         name = trimws(input$edit_project_name),
         code = trimws(input$edit_project_code),
@@ -763,7 +825,8 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
         end_date = input$edit_end_date,
         budget = input$edit_budget,
         status = status_code,
-        description = trimws(input$edit_description)
+        description = trimws(input$edit_description),
+        visibility = visibility
       )
       
       # 验证结束日期是否晚于开始日期
@@ -820,8 +883,9 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
               budget = $7,
               status_id = $8,
               description = $9,
+              visibility_level = $10,
               updated_at = NOW()
-          WHERE project_id = $10
+          WHERE project_id = $11
         ", params = list(
           updated_project$name,
           updated_project$code,
@@ -832,6 +896,7 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
           updated_project$budget,
           status_id,
           updated_project$description,
+          updated_project$visibility,
           project_id
         ))
         
@@ -1281,6 +1346,18 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
           sprintf('<span class="%s">%s</span>', class_name, priority_text)
         })
         
+        # 可见性标签（公共清单 / 私人清单）
+        display_data$visibility_display <- sapply(seq_len(nrow(display_data)), function(i) {
+          vis <- display_data$visibility_level[i]
+          if (is.null(vis) || length(vis) == 0 || is.na(vis[1]) || vis[1] == "") {
+            return('<span class="status-label status-planning">公共清单</span>')
+          }
+          if (vis[1] == "private") {
+            return('<span class="status-label status-on-hold">私人清单</span>')
+          }
+          '<span class="status-label status-planning">公共清单</span>'
+        })
+
         # 添加操作按钮 - 使用简单的 onclick 事件
         display_data$actions <- sapply(1:nrow(display_data), function(i) {
           project_id <- display_data$project_id[i]
@@ -1318,16 +1395,16 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
         
         # 选择要显示的列
         display_cols <- c(
-          "project_code", "project_name", "project_type", 
-          "status_display", "priority_display", "budget_display",
+          "project_code", "project_name", "project_type",
+          "status_display", "visibility_display", "priority_display", "budget_display",
           "start_date", "end_date", "remaining_days", "actions"
         )
-        
+
         display_data <- display_data[, display_cols, drop = FALSE]
-        
+
         # 设置列名
         colnames(display_data) <- c(
-          "项目编号", "项目名称", "类型", "状态", 
+          "项目编号", "项目名称", "类型", "状态", "可见范围",
           "优先级", "预算", "开始日期", "结束日期", "剩余时间", "操作"
         )
         
@@ -1377,13 +1454,14 @@ project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
               list(width = '150px', targets = 1),
               list(width = '80px', targets = 2),
               list(width = '90px', targets = 3),
-              list(width = '70px', targets = 4),
-              list(width = '100px', targets = 5),
+              list(width = '90px', targets = 4),
+              list(width = '70px', targets = 5),
               list(width = '100px', targets = 6),
               list(width = '100px', targets = 7),
               list(width = '100px', targets = 8),
-              list(width = '120px', targets = 9),
-              list(className = 'dt-center', targets = 9)  # 操作列居中
+              list(width = '100px', targets = 9),
+              list(width = '120px', targets = 10),
+              list(className = 'dt-center', targets = 10)  # 操作列居中
             )
           ),
           rownames = FALSE,
@@ -1562,6 +1640,20 @@ create_project_modal <- function(ns) {
                 width = "100%"
               )
             ),
+            column(
+              width = 6,
+              selectInput(
+                inputId = ns("new_visibility"),
+                label = "可见范围",
+                choices = PROJECT_VISIBILITY,
+                selected = "team_public",
+                width = "100%"
+              ),
+              helpText("私人清单只有你自己登录时看得到")
+            )
+          ),
+          
+          fluidRow(
             column(
               width = 6,
               selectInput(
@@ -1791,9 +1883,16 @@ view_project_modal <- function(ns, project_data) {
               h5(icon("user"), "创建信息", style = "color: #666;"),
               tags$p(
                 style = "margin-bottom: 5px;",
-                paste("创建人:", ifelse(!is.na(project$created_by_name) && 
-                                       project$created_by_name != "", 
+                paste("创建人:", ifelse(!is.na(project$created_by_name) &&
+                                       project$created_by_name != "",
                                      project$created_by_name, "未知"))
+              ),
+              tags$p(
+                style = "margin-bottom: 5px;",
+                paste("可见范围:",
+                      if (!is.null(project$visibility_level) &&
+                          !is.na(project$visibility_level) &&
+                          project$visibility_level == "private") "私人清单" else "公共清单")
               ),
               tags$p(
                 style = "margin-bottom: 5px;",
@@ -1927,6 +2026,24 @@ edit_project_modal <- function(ns, project_data) {
                 selected = project$status_name,
                 width = "100%"
               )
+            )
+          ),
+
+          fluidRow(
+            column(
+              width = 6,
+              selectInput(
+                inputId = ns("edit_visibility"),
+                label = "可见范围",
+                choices = PROJECT_VISIBILITY,
+                selected = if (is.null(project$visibility_level) || is.na(project$visibility_level)) {
+                  "team_public"
+                } else {
+                  project$visibility_level
+                },
+                width = "100%"
+              ),
+              helpText("私人清单只有你自己登录时看得到")
             )
           ),
           
