@@ -13,6 +13,7 @@ suppressPackageStartupMessages({
   library(shiny)
   library(shinydashboard)
   library(shinyWidgets)
+  library(shinyjs)
   library(DT)
   library(pool)
   library(RPostgres)
@@ -83,11 +84,12 @@ onStop(function() {
 # ==================== 全局常量配置 ====================
 
 # 应用版本
-APP_VERSION <- "1.0.0"
+APP_VERSION <- "1.1.0"
 APP_NAME <- "科研项目管理系统"
 
 # 调试模式（TRUE时不启用登录功能）
-DEBUG_MODE <- TRUE
+# 默认关闭登录；如需临时免登录排查问题，可在 .env 中设 PROJECTHUB_DEBUG_MODE=true
+DEBUG_MODE <- tolower(Sys.getenv("PROJECTHUB_DEBUG_MODE", "false")) %in% c("true", "1", "yes")
 
 # 项目类型映射（中文 -> 拼音缩写）
 PROJECT_TYPE_CODES <- list(
@@ -243,13 +245,23 @@ is_project_due_soon <- function(end_date, threshold_days = 30) {
 }
 
 # SHA-256密码哈希函数
+# 注意：auth.users 表中现有口令哈希用的是 digest() 默认写法（serialize = TRUE），
+# 这里保持一致，新建/校验账号才能对上历史数据。
 hash_password <- function(password) {
-  digest(password, algo = "sha256", serialize = FALSE)
+  digest(password, algo = "sha256")
 }
 
-# 验证密码
+# 验证密码（兼容两种 sha256 写法：serialize=TRUE / serialize=FALSE）
 verify_password <- function(password, hash) {
-  hash_password(password) == hash
+  if (is.null(hash) || length(hash) == 0 || is.na(hash[1])) {
+    return(FALSE)
+  }
+  stored <- tolower(hash[1])
+  candidates <- tolower(unique(c(
+    digest(password, algo = "sha256"),
+    digest(password, algo = "sha256", serialize = FALSE)
+  )))
+  return(stored %in% candidates)
 }
 
 log_info("全局配置加载完成")

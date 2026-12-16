@@ -61,6 +61,7 @@ project_module_ui <- function(id) {
       column(
         width = 12,
         div(
+          id = ns("filter_box"),
           class = "box box-primary collapsed-box",
           div(
             class = "box-header with-border",
@@ -78,6 +79,7 @@ project_module_ui <- function(id) {
             )
           ),
           div(
+            id = ns("filter_box_body"),
             class = "box-body",
             style = "display: none;",
             fluidRow(
@@ -215,7 +217,7 @@ project_module_ui <- function(id) {
 
 # ==================== 项目管理模块 Server ====================
 # ==================== 项目管理模块 Server ====================
-project_module_server <- function(id, db_pool = NULL) {
+project_module_server <- function(id, db_pool = NULL, jump_request = NULL) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
     
@@ -279,11 +281,14 @@ project_module_server <- function(id, db_pool = NULL) {
             param_index <- param_index + 1
           }
           
-          # 优先级筛选
+          # 优先级筛选（界面用中文，库里存英文代码，需要转换）
           if (!is.null(filters$priority) && filters$priority != "") {
-            conditions <- c(conditions, sprintf("p.priority_level = $%d", param_index))
-            params[[param_index]] <- filters$priority
-            param_index <- param_index + 1
+            prio_code <- PRIORITY_LEVELS[[filters$priority]]
+            if (!is.null(prio_code) && !is.na(prio_code)) {
+              conditions <- c(conditions, sprintf("p.priority_level = $%d", param_index))
+              params[[param_index]] <- prio_code
+              param_index <- param_index + 1
+            }
           }
           
           # 关键词搜索
@@ -457,10 +462,10 @@ project_module_server <- function(id, db_pool = NULL) {
       updateSelectInput(session, "filter_status", selected = "")
       updateSelectInput(session, "filter_priority", selected = "")
       updateTextInput(session, "filter_keyword", value = "")
-      updateDateInput(session, "filter_start_date_from", value = NULL)
-      updateDateInput(session, "filter_start_date_to", value = NULL)
-      updateDateInput(session, "filter_end_date_from", value = NULL)
-      updateDateInput(session, "filter_end_date_to", value = NULL)
+      updateDateInput(session, "filter_start_date_from", value = NA)
+      updateDateInput(session, "filter_start_date_to", value = NA)
+      updateDateInput(session, "filter_end_date_from", value = NA)
+      updateDateInput(session, "filter_end_date_to", value = NA)
       
       data <- load_projects()
       projects_data(data)
@@ -477,6 +482,92 @@ project_module_server <- function(id, db_pool = NULL) {
                        ifelse(!is.null(data) && nrow(data) > 0, nrow(data), 0)))
     })
     
+    # ==================== 来自仪表板的跳转（清单筛选 / 打开详情）====================
+    if (!is.null(jump_request)) {
+      observeEvent(jump_request(), {
+        req_data <- jump_request()
+        if (is.null(req_data) || is.null(req_data$kind)) {
+          return()
+        }
+        kind <- as.character(req_data$kind)
+        value <- if (is.null(req_data$value)) "" else as.character(req_data$value)
+
+        log_info(sprintf("收到仪表板跳转请求: kind=%s, value=%s", kind, value))
+
+        # 打开某个项目的详情
+        if (kind == "project") {
+          pid <- suppressWarnings(as.integer(value))
+          if (!is.na(pid) && pid > 0) {
+            selected_project_id(pid)
+            details <- get_project_details(pid)
+            if (!is.null(details) && nrow(details) > 0) {
+              showModal(view_project_modal(ns, details))
+            } else {
+              showNotification("无法获取项目信息", type = "error")
+            }
+          }
+          return()
+        }
+
+        # 清单筛选
+        f_type <- ""
+        f_status <- ""
+        f_priority <- ""
+        f_keyword <- ""
+        f_end_from <- NULL
+        f_end_to <- NULL
+
+        if (kind == "type") {
+          f_type <- value
+        } else if (kind == "status") {
+          f_status <- value
+        } else if (kind == "due_soon") {
+          f_status <- "进行中"
+          f_end_from <- Sys.Date()
+          f_end_to <- Sys.Date() + 30
+        }
+
+        # 同步筛选控件显示
+        updateSelectInput(session, "filter_type", selected = f_type)
+        updateSelectInput(session, "filter_status", selected = f_status)
+        updateSelectInput(session, "filter_priority", selected = f_priority)
+        updateTextInput(session, "filter_keyword", value = f_keyword)
+        updateDateInput(session, "filter_start_date_from", value = NA)
+        updateDateInput(session, "filter_start_date_to", value = NA)
+        updateDateInput(session, "filter_end_date_from",
+                        value = if (is.null(f_end_from)) NA else f_end_from)
+        updateDateInput(session, "filter_end_date_to",
+                        value = if (is.null(f_end_to)) NA else f_end_to)
+
+        # 展开筛选面板，让用户看到当前筛选条件
+        shinyjs::show("filter_box_body")
+        shinyjs::removeClass(id = ns("filter_box"), class = "collapsed-box")
+
+        filters <- list(
+          type = f_type,
+          status = f_status,
+          priority = f_priority,
+          keyword = f_keyword,
+          start_date_from = NULL,
+          start_date_to = NULL,
+          end_date_from = f_end_from,
+          end_date_to = f_end_to
+        )
+        jumped <- load_projects(filters)
+        projects_data(jumped)
+
+        n <- if (!is.null(jumped)) nrow(jumped) else 0
+        label <- switch(
+          kind,
+          "type" = sprintf("项目类型「%s」", value),
+          "status" = sprintf("项目状态「%s」", value),
+          "due_soon" = "「30 天内到期且进行中」",
+          "全部项目"
+        )
+        showNotification(sprintf("已按%s筛选，共 %d 条记录", label, n), type = "message")
+      }, ignoreNULL = TRUE)
+    }
+
     # 创建新项目
     observeEvent(input$create_project_btn, {
       showModal(create_project_modal(ns))
@@ -1107,14 +1198,29 @@ project_module_server <- function(id, db_pool = NULL) {
         # 格式化显示数据
         display_data <- data
         
-        # 格式化日期
-        display_data$start_date <- format(display_data$start_date, "%Y-%m-%d")
-        display_data$end_date <- format(display_data$end_date, "%Y-%m-%d")
+        # 格式化日期（空值统一显示为「未设置」）
+        fmt_date_col <- function(x) {
+          if (is.null(x)) {
+            return(rep("未设置", length(display_data)))
+          }
+          out <- as.character(x)
+          out[is.na(out) | out == ""] <- "未设置"
+          out
+        }
+        display_data$start_date <- fmt_date_col(display_data$start_date)
+        display_data$end_date <- fmt_date_col(display_data$end_date)
         
-        # 计算剩余天数
-        display_data$remaining_days <- sapply(1:nrow(display_data), function(i) {
-          end_date <- as.Date(display_data$end_date[i])
+        # 计算剩余天数（结束日期为空时不做判断，避免 NA 触发 if 报错）
+        raw_end <- data$end_date
+        display_data$remaining_days <- sapply(seq_len(nrow(display_data)), function(i) {
+          end_date <- suppressWarnings(as.Date(raw_end[i]))
+          if (is.na(end_date)) {
+            return('<span class="status-label">未设置</span>')
+          }
           days <- as.integer(end_date - Sys.Date())
+          if (is.na(days)) {
+            return('<span class="status-label">未设置</span>')
+          }
           if (days < 0) {
             return(sprintf('<span style="color: #dc3545; font-weight: bold;">已过期 %d 天</span>', abs(days)))
           } else if (days <= 7) {
@@ -1128,7 +1234,7 @@ project_module_server <- function(id, db_pool = NULL) {
         
         # 格式化预算
         display_data$budget_display <- sapply(display_data$budget, function(x) {
-          if (is.na(x)) {
+          if (is.null(x) || is.na(x)) {
             return('<span class="budget-cell">未设置</span>')
           } else if (x >= 1000000) {
             return(sprintf('<span class="budget-cell">¥%.1f万</span>', x/10000))
@@ -1506,6 +1612,22 @@ view_project_modal <- function(ns, project_data) {
   
   project <- project_data[1, ]
   
+  # 空值安全辅助（数据库里很多字段允许 NULL）
+  na1 <- function(x) {
+    if (is.null(x) || length(x) == 0) return(TRUE)
+    is.na(x[1])
+  }
+  txt_or <- function(x, fallback = "未设置") {
+    if (na1(x)) return(fallback)
+    as.character(x[1])
+  }
+  fmt_date_or <- function(x, fmt = "%Y年%m月%d日") {
+    if (na1(x)) return("未设置")
+    d <- suppressWarnings(as.Date(x[1]))
+    if (is.na(d)) return("未设置")
+    format(d, fmt)
+  }
+  
   log_info(sprintf("显示项目详情模态框：项目名称=%s，项目ID=%s", 
                    project$project_name, project$project_id))
   
@@ -1546,14 +1668,14 @@ view_project_modal <- function(ns, project_data) {
                 style = "text-align: right;",
                 span(
                   class = paste0("status-label status-", 
-                                 switch(as.character(project$status_name),
+                                 switch(as.character(txt_or(project$status_name, "未知")),
                                         "规划中" = "planning",
                                         "进行中" = "in-progress",
                                         "暂停" = "on-hold",
                                         "已完成" = "completed",
                                         "已取消" = "cancelled",
                                         "in-progress")),
-                  project$status_name
+                  txt_or(project$status_name, "未知")
                 )
               )
             )
@@ -1573,7 +1695,7 @@ view_project_modal <- function(ns, project_data) {
                   tags$tbody(
                     tags$tr(
                       tags$td(strong("项目类型:")),
-                      tags$td(project$type_name)
+                      tags$td(txt_or(project$type_name))
                     ),
                     tags$tr(
                       tags$td(strong("研究阶段:")),
@@ -1585,18 +1707,18 @@ view_project_modal <- function(ns, project_data) {
                       tags$td(
                         span(
                           class = paste0("status-label priority-", 
-                                         tolower(project$priority_level)),
-                          switch(tolower(project$priority_level),
+                                         tolower(txt_or(project$priority_level, "none"))),
+                          switch(tolower(txt_or(project$priority_level, "none")),
                                  "high" = "高",
                                  "medium" = "中", 
                                  "low" = "低",
-                                 project$priority_level)
+                                 "未设置")
                         )
                       )
                     ),
                     tags$tr(
                       tags$td(strong("预算金额:")),
-                      tags$td(sprintf("¥%.2f", project$budget))
+                      tags$td(if (na1(project$budget)) "未设置" else sprintf("¥%.2f", project$budget))
                     )
                   )
                 )
@@ -1613,21 +1735,29 @@ view_project_modal <- function(ns, project_data) {
                   tags$tbody(
                     tags$tr(
                       tags$td(strong("开始日期:")),
-                      tags$td(format(project$start_date, "%Y年%m月%d日"))
+                      tags$td(fmt_date_or(project$start_date))
                     ),
                     tags$tr(
                       tags$td(strong("结束日期:")),
-                      tags$td(format(project$end_date, "%Y年%m月%d日"))
+                      tags$td(fmt_date_or(project$end_date))
                     ),
                     tags$tr(
                       tags$td(strong("项目周期:")),
-                      tags$td(sprintf("%d 天", 
-                                      as.integer(project$end_date - project$start_date)))
+                      tags$td(
+                        if (na1(project$start_date) || na1(project$end_date)) {
+                          "未设置"
+                        } else {
+                          sprintf("%d 天",
+                                  as.integer(project$end_date - project$start_date))
+                        }
+                      )
                     ),
                     tags$tr(
                       tags$td(strong("剩余天数:")),
                       tags$td(
-                        if (project$end_date >= Sys.Date()) {
+                        if (na1(project$end_date)) {
+                          "未设置"
+                        } else if (project$end_date >= Sys.Date()) {
                           sprintf('<span style="color: #28a745;">%d 天</span>', 
                                   as.integer(project$end_date - Sys.Date()))
                         } else {
@@ -1646,7 +1776,7 @@ view_project_modal <- function(ns, project_data) {
           div(
             class = "well",
             style = "padding: 15px; background-color: #f8f9fc; border-radius: 4px; min-height: 100px;",
-            if (!is.null(project$description) && project$description != "") {
+            if (!is.null(project$description) && !is.na(project$description) && project$description != "") {
               HTML(gsub("\n", "<br>", project$description))
             } else {
               tags$i("暂无描述", style = "color: #6c757d;")

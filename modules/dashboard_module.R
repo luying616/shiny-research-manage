@@ -8,6 +8,29 @@ dashboard_ui <- function(id) {
   ns <- NS(id)
   
   tagList(
+    # 跳转脚本：点击仪表板数据 -> 项目清单
+    tags$script(HTML("
+      function projectHubJump(payload) {
+        Shiny.setInputValue('dash_jump', payload, {priority: 'event'});
+      }
+    ")),
+    tags$style(HTML("
+      .dash-clickable { cursor: pointer; transition: transform 0.15s ease, box-shadow 0.15s ease; }
+      .dash-clickable:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(0,0,0,0.12); }
+      .dash-clickable .info-box-number,
+      .dash-clickable .info-box-text,
+      .dash-clickable .info-box-icon { cursor: pointer; }
+      .dash-clickable .info-box-number { text-decoration: underline dotted rgba(0,0,0,0.25); }
+      .dash-chips { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+      .dash-chip {
+        display: inline-block; padding: 3px 10px; margin: 0; font-size: 12px;
+        border: 1px solid #ddd; border-radius: 12px; background: #f7f7f7;
+        color: #444; cursor: pointer; text-decoration: none;
+      }
+      .dash-chip:hover { background: #667eea; color: #fff; border-color: #667eea; }
+      .dash-hint { color: #888; font-size: 12px; margin: 0 0 10px 0; }
+    ")),
+    
     # 刷新按钮
     div(
       style = "text-align: right; margin-bottom: 20px;",
@@ -18,13 +41,18 @@ dashboard_ui <- function(id) {
       )
     ),
     
+    p(class = "dash-hint", icon("hand-pointer"), " 提示：点击统计卡片、图表下方的分类标签，或最近项目表格中的项目编号，即可跳转到「项目管理」清单明细。"),
+    
     # 统计卡片行
     fluidRow(
       # 总项目数
       column(
         width = 3,
         div(
-          class = "info-box",
+          class = "info-box dash-clickable",
+          title = "点击查看全部项目清单",
+          `data-jump` = "all",
+          onclick = "projectHubJump('all')",
           div(
             class = "info-box-icon",
             style = "background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);",
@@ -42,7 +70,10 @@ dashboard_ui <- function(id) {
       column(
         width = 3,
         div(
-          class = "info-box",
+          class = "info-box dash-clickable",
+          title = "点击查看「进行中」项目清单",
+          `data-jump` = "status|进行中",
+          onclick = "projectHubJump('status|进行中')",
           div(
             class = "info-box-icon",
             style = "background-color: #2ecc71;",
@@ -60,7 +91,10 @@ dashboard_ui <- function(id) {
       column(
         width = 3,
         div(
-          class = "info-box",
+          class = "info-box dash-clickable",
+          title = "点击查看 30 天内到期的项目清单",
+          `data-jump` = "due_soon",
+          onclick = "projectHubJump('due_soon')",
           div(
             class = "info-box-icon",
             style = "background-color: #f39c12;",
@@ -78,7 +112,10 @@ dashboard_ui <- function(id) {
       column(
         width = 3,
         div(
-          class = "info-box",
+          class = "info-box dash-clickable",
+          title = "点击查看全部项目清单",
+          `data-jump` = "all",
+          onclick = "projectHubJump('all')",
           div(
             class = "info-box-icon",
             style = "background-color: #e74c3c;",
@@ -106,7 +143,8 @@ dashboard_ui <- function(id) {
           ),
           div(
             class = "box-body",
-            plotOutput(ns("type_distribution"), height = "300px")
+            plotOutput(ns("type_distribution"), height = "300px"),
+            uiOutput(ns("type_chips"))
           )
         )
       ),
@@ -122,7 +160,8 @@ dashboard_ui <- function(id) {
           ),
           div(
             class = "box-body",
-            plotOutput(ns("status_distribution"), height = "300px")
+            plotOutput(ns("status_distribution"), height = "300px"),
+            uiOutput(ns("status_chips"))
           )
         )
       )
@@ -221,6 +260,7 @@ dashboard_server <- function(id, db_pool = NULL) {
         # 获取最近项目
         recent_query <- "
           SELECT 
+            p.project_id,
             p.project_code,
             p.project_name,
             pt.type_name,
@@ -299,14 +339,67 @@ dashboard_server <- function(id, db_pool = NULL) {
     output$total_budget <- renderText({
       data <- dashboard_data()
       if (!is.null(data) && !is.null(data$stats) && nrow(data$stats) > 0) {
-        return(format_currency(data$stats$total_budget[1]))
+        amt <- suppressWarnings(as.numeric(data$stats$total_budget[1]))
+        if (!is.na(amt) && amt >= 10000) {
+          return(sprintf("¥%.1f万", amt / 10000))
+        }
+        return(format_currency(amt))
       }
       return("¥0.00")
     })
     
-    # 项目类型分布图
-    output$type_distribution <- renderPlot({
+    # 项目类型分类标签（点击跳转清单）
+    output$type_chips <- renderUI({
       data <- dashboard_data()
+      if (is.null(data) || is.null(data$type_distribution) || nrow(data$type_distribution) == 0) {
+        return(NULL)
+      }
+      df <- data$type_distribution
+      df <- df[!is.na(df$type_name) & df$type_name != "", , drop = FALSE]
+      if (nrow(df) == 0) {
+        return(NULL)
+      }
+      div(
+        class = "dash-chips",
+        lapply(seq_len(nrow(df)), function(i) {
+          nm <- gsub("'", "", df$type_name[i])
+          tags$a(
+            class = "dash-chip",
+            href = "#",
+            onclick = sprintf("projectHubJump('type|%s'); return false;", nm),
+            sprintf("%s (%d)", df$type_name[i], df$count[i])
+          )
+        })
+      )
+    })
+    
+    # 项目状态分类标签（点击跳转清单）
+    output$status_chips <- renderUI({
+      data <- dashboard_data()
+      if (is.null(data) || is.null(data$status_distribution) || nrow(data$status_distribution) == 0) {
+        return(NULL)
+      }
+      df <- data$status_distribution
+      df <- df[!is.na(df$status_name) & df$status_name != "", , drop = FALSE]
+      if (nrow(df) == 0) {
+        return(NULL)
+      }
+      div(
+        class = "dash-chips",
+        lapply(seq_len(nrow(df)), function(i) {
+          nm <- gsub("'", "", df$status_name[i])
+          tags$a(
+            class = "dash-chip",
+            href = "#",
+            onclick = sprintf("projectHubJump('status|%s'); return false;", nm),
+            sprintf("%s (%d)", df$status_name[i], df$count[i])
+          )
+        })
+      )
+    })
+    
+    # 项目类型分布图
+    output$type_distribution <- renderPlot({      data <- dashboard_data()
       if (!is.null(data) && !is.null(data$type_distribution) && nrow(data$type_distribution) > 0) {
         # 验证数据
         if (!is.numeric(data$type_distribution$count)) {
@@ -420,12 +513,33 @@ dashboard_server <- function(id, db_pool = NULL) {
         df$start_date <- format_date_column(df$start_date)
         df$created_at <- format(as.POSIXct(df$created_at), "%Y-%m-%d %H:%M")
         
+        # HTML 转义（表格整体 escape = FALSE，文本列需自行转义）
+        html_esc <- function(x) {
+          x <- as.character(x)
+          x[is.na(x)] <- ""
+          x <- gsub("&", "&amp;", x, fixed = TRUE)
+          x <- gsub("<", "&lt;", x, fixed = TRUE)
+          x <- gsub(">", "&gt;", x, fixed = TRUE)
+          x
+        }
+        
+        # 项目编号 -> 可点击链接（点击跳到项目管理并打开详情）
+        df$project_code <- sprintf(
+          '<a href="#" class="dash-project-link" onclick="projectHubJump(\'project|%d\'); return false;">%s</a>',
+          as.integer(df$project_id), html_esc(df$project_code)
+        )
+        df$project_name <- html_esc(df$project_name)
+        df$type_name <- html_esc(df$type_name)
+        df$status_name <- html_esc(df$status_name)
+        
         # 重命名列
-        colnames(df) <- c("项目编号", "项目名称", "项目类型", "状态", "预算", "开始日期", "创建时间")
+        colnames(df) <- c("项目ID", "项目编号", "项目名称", "项目类型", "状态", "预算", "开始日期", "创建时间")
+        df <- df[, c("项目编号", "项目名称", "项目类型", "状态", "预算", "开始日期", "创建时间"), drop = FALSE]
         
         # 创建数据表格
         datatable(
           df,
+          escape = FALSE,
           options = list(
             pageLength = 5,
             lengthChange = FALSE,

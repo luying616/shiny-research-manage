@@ -48,12 +48,35 @@ body {
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
 }
 
-/* Logo 和标题区域 */
-.logo-title-container {
+/* 浏览器 Tab 标题对应的页头 Logo 区域
+   注意：www/logo.png 原图是 655x180 的横幅（熊 + 字标），
+   必须按原比例显示；写死 background-size: 40px 40px 会把它压扁变形。 */
+.main-header .logo {
+  position: relative;
   display: flex;
   align-items: center;
-  padding: 10px 15px;
+  height: 50px;
+  padding: 0 15px 0 156px;
+  font-size: 20px;
+  font-weight: 600;
   color: white;
+  white-space: nowrap;
+}
+
+/* 白底圆角小牌：按原比例放 logo，避免深色 logo 压在紫色底上看不清 */
+.main-header .logo::before {
+  content: "";
+  position: absolute;
+  left: 12px;
+  top: 7px;
+  width: 129px;
+  height: 36px;
+  border-radius: 6px;
+  background-color: #ffffff;
+  background-image: url("logo.png");
+  background-repeat: no-repeat;
+  background-position: center center;
+  background-size: auto 30px;
 }
 
 /* Logo 图片样式 */
@@ -533,6 +556,19 @@ textarea.form-control {
     padding: 10px;
   }
   
+  /* 页头 logo：缩小但保持原比例 */
+  .main-header .logo {
+    padding-left: 118px;
+  }
+  
+  .main-header .logo::before {
+    left: 8px;
+    top: 10px;
+    width: 100px;
+    height: 30px;
+    background-size: auto 25px;
+  }
+  
   .app-title {
     font-size: 16px;
   }
@@ -566,9 +602,20 @@ textarea.form-control {
 
 /* 手机设备 */
 @media (max-width: 480px) {
-  .logo-title-container {
-    flex-direction: column;
-    text-align: center;
+  .main-header .logo {
+    padding-left: 58px;
+    font-size: 16px !important;
+  }
+
+  /* 手机上放不下字标，改用方形熊头像 */
+  .main-header .logo::before {
+    left: 8px;
+    top: 8px;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background-image: url("logo_tab.png");
+    background-size: auto 26px;
   }
   
   .app-logo {
