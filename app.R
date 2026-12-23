@@ -16,6 +16,11 @@ source("global.R")
 
 # ==================== 加载模块 ====================
 source("modules/auth_module.R")
+
+# 登录记忆（cookie 自动登录，30 天）：共用助手；文件缺失时降级为「没有自动登录」
+if (file.exists("/data/share/luying/shinyApp_shared/auth_memory.R")) {
+  source("/data/share/luying/shinyApp_shared/auth_memory.R")
+}
 source("modules/project_code_generator.R")
 source("modules/dashboard_module.R")
 source("modules/project_module.R")
@@ -91,7 +96,8 @@ ui <- dashboardPage(
       div(
         style = "padding: 15px; color: #999; font-size: 12px;",
         p(sprintf("版本: %s", APP_VERSION)),
-        p(sprintf("用户: %s", ifelse(DEBUG_MODE, "调试模式", "未登录"))),
+        # 用户名跟着登录态变（原来写死「未登录」，手动登录时也不更新）
+        uiOutput("sys_user_line"),
         if (DEBUG_MODE) {
           p(
             style = "color: #f39c12;",
@@ -108,6 +114,8 @@ ui <- dashboardPage(
     # 加载自定义CSS
     tags$head(
       tags$title("科研项目管理系统"),
+      # 登录记忆: 写/清 cookie + 页面加载时把令牌交给服务端自动登录
+      if (exists("am_js")) am_js("ProjectHub") else NULL,
       tags$link(rel = "stylesheet", type = "text/css", href = "style.css?v=20261216b"),
       # 浏览器标签页图标
       if (file.exists("www/logo_tab.png")) {
@@ -386,6 +394,17 @@ server <- function(input, output, session) {
 
   auth <- auth_module_server("auth", db_pool = db_pool)
 
+  # ---- 登录记忆: cookie 里的令牌自动登录 (刷新不用再输密码) ----
+  observeEvent(input$am_token, {
+    usr <- am_verify("ProjectHub", input$am_token, pool = db_pool)
+    if (!is.null(usr)) {
+      ok <- tryCatch(auth$login_by_username(usr), error = function(e) {
+        log_error(sprintf("自动登录出错: %s", e$message)); FALSE
+      })
+      if (isTRUE(ok)) log_info(sprintf("自动登录成功: %s", usr))
+    }
+  }, ignoreInit = TRUE)
+
   user_state <- reactiveValues(
     is_authenticated = FALSE,
     user_data = NULL
@@ -418,6 +437,13 @@ server <- function(input, output, session) {
   observe({
     req(user_state$is_authenticated)
     ud <- user_state$user_data
+
+    output$sys_user_line <- renderUI({
+      nm <- if (!is.null(ud) && !is.null(ud$username) && nzchar(ud$username)) {
+        ud$username
+      } else if (DEBUG_MODE) "调试模式" else "未登录"
+      p(sprintf("用户: %s", nm))
+    })
 
     output$user_initials <- renderText({
       if (is.null(ud) || is.null(ud$username) || !nzchar(ud$username)) "?" else substr(ud$username, 1, 1)

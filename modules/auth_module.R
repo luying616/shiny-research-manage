@@ -380,6 +380,9 @@ auth_module_server <- function(id, db_pool = NULL) {
         auth_state$is_authenticated <- TRUE
         auth_state$user_info <- auth_result$user_info
 
+        # 记住登录: 把令牌写进浏览器 cookie (30 天), 刷新不用再输密码
+        if (exists("am_set_cookie")) am_set_cookie(session, "ProjectHub", username)
+
         showNotification(
           ui = div(
             style = "display: flex; align-items: center;",
@@ -471,8 +474,38 @@ auth_module_server <- function(id, db_pool = NULL) {
         }
         auth_state$is_authenticated <- FALSE
         auth_state$user_info <- NULL
+        # 同时清掉 cookie (否则刷新又自动登录回来)
+        if (exists("am_clear_cookie")) am_clear_cookie(session, "ProjectHub")
         updateTextInput(session, "username", value = "")
         updateTextInput(session, "password", value = "")
+      },
+      # 登录记忆: 由 app.R 用 cookie 里的令牌调用 (自动登录)
+      login_by_username = function(username) {
+        tryCatch({
+          ud <- dbGetQuery(db_pool, "
+            SELECT user_id, username, email, role, department, is_active
+              FROM auth.users
+             WHERE lower(username) = lower($1) AND is_active = true",
+            params = list(username))
+          if (nrow(ud) == 0) return(FALSE)
+          info <- list(
+            user_id = ud$user_id[1],
+            username = ud$username[1],
+            email = ud$email[1],
+            role = ud$role[1],
+            department = ud$department[1],
+            is_active = ud$is_active[1],
+            is_authenticated = TRUE,
+            login_time = Sys.time()
+          )
+          auth_state$is_authenticated <- TRUE
+          auth_state$user_info <- info
+          log_info(sprintf("用户 %s 自动登录成功（记住登录）", username))
+          TRUE
+        }, error = function(e) {
+          log_error(sprintf("自动登录出错: %s", e$message))
+          FALSE
+        })
       }
     ))
   })
